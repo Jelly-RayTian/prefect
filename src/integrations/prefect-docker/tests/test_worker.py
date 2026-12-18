@@ -1684,6 +1684,65 @@ async def test_warns_when_auto_removed_container_disappears_while_watching(
     )
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        podman_missing_container_error(),
+        docker.errors.NotFound("no such container"),
+    ],
+    ids=["podman_500", "docker_404"],
+)
+@pytest.mark.parametrize("removed_at", ["get", "wait"])
+async def test_auto_removed_container_with_unknown_exit_code_is_not_successful(
+    mock_docker_client,
+    flow_run,
+    default_docker_worker_job_configuration,
+    error,
+    removed_at,
+):
+    """
+    A short-lived container can exit and be auto-removed before the worker
+    reads its exit code. The snapshot taken before it exited still says
+    ExitCode 0, so it must not be reported as a successful run.
+    """
+    default_docker_worker_job_configuration.auto_remove = True
+    # Streaming output reloads the container after its logs end, which would
+    # capture the exited state. Without it, the last snapshot is pre-exit.
+    default_docker_worker_job_configuration.stream_output = False
+    mock_container = mock_docker_client.containers.get.return_value
+    if removed_at == "get":
+        mock_docker_client.containers.get.side_effect = error
+    else:
+        mock_container.client.api.wait.side_effect = error
+
+    async with DockerWorker(work_pool_name="test") as worker:
+        result = await worker.run(
+            flow_run=flow_run, configuration=default_docker_worker_job_configuration
+        )
+
+    assert result.status_code == -1
+    assert not result
+
+
+async def test_auto_removed_container_keeps_exit_code_from_exited_snapshot(
+    mock_docker_client, flow_run, default_docker_worker_job_configuration
+):
+    default_docker_worker_job_configuration.auto_remove = True
+    mock_container = mock_docker_client.containers.get.return_value
+    mock_container.attrs["State"]["Status"] = "exited"
+    mock_container.attrs["State"]["ExitCode"] = 3
+    mock_container.client.api.wait.side_effect = docker.errors.NotFound(
+        "no such container"
+    )
+
+    async with DockerWorker(work_pool_name="test") as worker:
+        result = await worker.run(
+            flow_run=flow_run, configuration=default_docker_worker_job_configuration
+        )
+
+    assert result.status_code == 3
+
+
 @pytest.mark.parametrize("method", ["reload", "wait"])
 async def test_unrelated_docker_api_error_while_watching_is_raised(
     mock_docker_client, flow_run, default_docker_worker_job_configuration, method

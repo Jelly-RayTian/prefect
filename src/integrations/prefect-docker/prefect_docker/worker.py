@@ -1057,6 +1057,12 @@ class DockerWorker(BaseWorker[DockerWorkerJobConfiguration, Any, DockerWorkerRes
                 f"Docker container {container.name} was removed before we could wait "
                 "for its completion."
             )
+            # Without the wait response, only a snapshot of an exited container
+            # holds its real exit code. A snapshot taken earlier still reports
+            # ExitCode 0, which would report a failed run as successful.
+            state = container.attrs.setdefault("State", {})
+            if state.get("Status") not in ("exited", "dead"):
+                state["ExitCode"] = None
         finally:
             docker_client.close()
 
